@@ -377,7 +377,7 @@ def main():
                             try:
                                 await screen.start(current, w, h)
                             except FileNotFoundError:
-                                await ws.send(json.dumps({"error": "wf-recorder isn't installed"}))
+                                await ws.send(json.dumps({"error": "screen needs wf-recorder: sudo pacman -S wf-recorder"}))
                         else:
                             await screen.stop()
                     elif data and data[0] == "tool":

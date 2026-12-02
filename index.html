@@ -20,6 +20,7 @@
   #dot { width: 10px; height: 10px; border-radius: 50%; background: #a33; flex: none; }
   #dot.ok { background: #3c3; }
   #msg { margin-left: auto; opacity: .6; font-size: 13px; }
+  #err { color: #f77; font-size: 13px; }
   #wrap { position: absolute; left: 0; right: 0; bottom: 0; top: calc(46px + env(safe-area-inset-top));
     display: flex; align-items: center; justify-content: center; }
   #pad { position: relative; background: #18181c; border: 1px solid #2c2c33; border-radius: 6px; }
@@ -38,6 +39,7 @@
   <button id="finger">Finger draws</button>
   <button id="trail" class="on">Trail</button>
   <button id="screenbtn" class="on">Screen</button>
+  <span id="err"></span>
   <span id="msg">connecting…</span>
 </div>
 <div id="wrap"><div id="pad"><canvas id="screen"></canvas><canvas id="ink"></canvas></div></div>
@@ -62,7 +64,7 @@ function connect() {
   ws.onmessage = e => {
     if (e.data instanceof Blob) { showFrame(e.data); return; }
     const m = JSON.parse(e.data);
-    if (m.error) { $("msg").textContent = m.error; return; }
+    if (m.error) { $("err").textContent = m.error; return; }
     if (m.pong !== undefined) { $("msg").textContent = `rtt ${Math.round(performance.now() - m.pong)} ms`; return; }
     if (m.aspect) { aspect = m.aspect; layout(); requestVideo(); }
     if (m.mons) {
@@ -89,6 +91,7 @@ function showFrame(blob) {
   if (!screenOn) return;
   if (decoding) { pendingFrame = blob; return; }
   decoding = true;
+  $("err").textContent = "";
   createImageBitmap(blob).then(bm => {
     if (scr.width !== bm.width || scr.height !== bm.height) { scr.width = bm.width; scr.height = bm.height; }
     sctx.drawImage(bm, 0, 0); bm.close();
