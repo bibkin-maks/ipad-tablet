@@ -16,6 +16,11 @@ Pressure, tilt, hover and a live view of your screen, over Tailscale. Nothing to
 
 </div>
 
+<div align="center">
+<a href="docs/demo.mp4"><img src="docs/demo.webp" alt="Writing with an Apple Pencil on an iPad that mirrors FigJam from the Linux PC, while the PC's screen behind it shows the same strokes landing" width="720"></a>
+<br><sub>Drawing in FigJam on the PC from the iPad. The iPad shows the PC's screen; the screen behind it shows the strokes landing. <a href="docs/demo.mp4">▶ video</a></sub>
+</div>
+
 ---
 
 ## What it does
