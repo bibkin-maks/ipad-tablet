@@ -166,6 +166,7 @@ def map_to(name):
 
 # ---- screen mirroring -------------------------------------------------------
 CAPTURE_LOG = Path.home() / ".cache" / "ipad-tablet" / "capture.log"
+RENDER_NODE = "/dev/dri/renderD128"
 
 
 def jpeg_end(buf, s):
@@ -191,17 +192,24 @@ class Screen:
     wf-recorder only emits a frame when the screen changes. If the network is
     slower than the screen, older frames are dropped and only the newest is sent."""
 
-    def __init__(self, ws, quality):
-        self.ws, self.quality = ws, quality
+    def __init__(self, ws, quality, fps, gpu=True):
+        self.ws, self.quality, self.fps = ws, quality, fps
+        self.gpu = gpu and os.path.exists(RENDER_NODE)
         self.proc = self.reader = self.sender = None
         self.params = None
         self.latest, self.ready = None, asyncio.Event()
 
     def cmd(self, output, w, h):
-        return ["wf-recorder", "-y", "-o", output, "-c", "mjpeg", "-x", "yuvj420p",
-                "-F", f"scale={w}:{h}:flags=fast_bilinear",
-                "-p", "flags=+qscale", "-p", f"global_quality={self.quality * 118}",
-                "-m", "mjpeg", "-f", "pipe:1"]
+        base = ["wf-recorder", "-y", "-o", output]
+        if self.gpu:   # Intel VAAPI: scale + JPEG on the GPU, ~5% CPU
+            enc = ["-c", "mjpeg_vaapi", "-d", RENDER_NODE,
+                   "-F", f"scale_vaapi=w={w}:h={h}:format=nv12",
+                   "-p", f"global_quality={self.quality}"]
+        else:          # CPU fallback, ~75% of a core
+            q = max(2, min(31, round((100 - self.quality) / 6)))
+            enc = ["-c", "mjpeg", "-x", "yuvj420p", "-F", f"scale={w}:{h}:flags=fast_bilinear",
+                   "-p", f"qmin={q}", "-p", f"qmax={q}"]
+        return base + enc + ["-m", "mjpeg", "-f", "pipe:1"]
 
     async def start(self, output, w, h):
         if self.params == (output, w, h) and self.proc and self.proc.returncode is None:
@@ -238,11 +246,16 @@ class Screen:
                 self.ready.set()
 
     async def _send(self):
+        gap, last = 1 / self.fps, 0.0
+        loop = asyncio.get_running_loop()
         while True:
             await self.ready.wait()
+            if (wait := last + gap - loop.time()) > 0:
+                await asyncio.sleep(wait)   # fps cap; newer frames replace this one meanwhile
             self.ready.clear()
             frame, self.latest = self.latest, None
             if frame:
+                last = loop.time()
                 await self.ws.send(frame)   # waits for the socket to drain
 
     async def stop(self):
@@ -308,8 +321,10 @@ def main():
     ap.add_argument("--stats", help="log message timing to this file (for lag debugging)")
     ap.add_argument("--video-width", type=int, default=1600,
                     help="max width of the mirrored screen in pixels (default 1600)")
-    ap.add_argument("--quality", type=int, default=5,
-                    help="JPEG quantiser for mirroring, 2 best .. 31 worst (default 5)")
+    ap.add_argument("--quality", type=int, default=50,
+                    help="JPEG quality for mirroring, 1-100 (default 50)")
+    ap.add_argument("--fps", type=int, default=30, help="max mirrored frames per second")
+    ap.add_argument("--cpu-encode", action="store_true", help="encode JPEG on the CPU, not VAAPI")
     args = ap.parse_args()
 
     if args.new_key and TOKEN_FILE.exists():
@@ -360,7 +375,7 @@ def main():
         sock = ws.transport.get_extra_info("socket")
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         stats = open(args.stats, "a") if args.stats else None
-        screen = Screen(ws, args.quality)
+        screen = Screen(ws, args.quality, args.fps, gpu=not args.cpu_encode)
         try:
             async for msg in ws:
                 # ACK right away: if the iPad's TCP batches small writes (Nagle),
