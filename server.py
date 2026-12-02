@@ -164,6 +164,101 @@ def map_to(name):
     return r.stdout.strip()
 
 
+# ---- screen mirroring -------------------------------------------------------
+CAPTURE_LOG = Path.home() / ".cache" / "ipad-tablet" / "capture.log"
+
+
+def jpeg_end(buf, s):
+    """Index just past the JPEG that starts at buf[s], or -1 if it isn't complete yet.
+    Walks the header segments to SOS, then looks for EOI in the entropy data
+    (where 0xFF is always byte-stuffed, so FFD9 can only be the real end)."""
+    i = s + 2
+    while True:
+        if i + 4 > len(buf):
+            return -1
+        if buf[i] != 0xFF:
+            raise ValueError("bad jpeg")
+        marker, seglen = buf[i + 1], int.from_bytes(buf[i + 2:i + 4], "big")
+        i += 2 + seglen
+        if marker == 0xDA:          # start of scan
+            break
+    e = buf.find(b"\xff\xd9", i)
+    return -1 if e < 0 else e + 2
+
+
+class Screen:
+    """Streams one monitor to the client as JPEG frames, using wf-recorder.
+    wf-recorder only emits a frame when the screen changes. If the network is
+    slower than the screen, older frames are dropped and only the newest is sent."""
+
+    def __init__(self, ws, quality):
+        self.ws, self.quality = ws, quality
+        self.proc = self.reader = self.sender = None
+        self.params = None
+        self.latest, self.ready = None, asyncio.Event()
+
+    def cmd(self, output, w, h):
+        return ["wf-recorder", "-y", "-o", output, "-c", "mjpeg", "-x", "yuvj420p",
+                "-F", f"scale={w}:{h}:flags=fast_bilinear",
+                "-p", "flags=+qscale", "-p", f"global_quality={self.quality * 118}",
+                "-m", "mjpeg", "-f", "pipe:1"]
+
+    async def start(self, output, w, h):
+        if self.params == (output, w, h) and self.proc and self.proc.returncode is None:
+            return
+        await self.stop()
+        CAPTURE_LOG.parent.mkdir(parents=True, exist_ok=True)
+        with open(CAPTURE_LOG, "wb") as log:
+            self.proc = await asyncio.create_subprocess_exec(
+                *self.cmd(output, w, h), stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=log)
+        self.params = (output, w, h)
+        self.reader = asyncio.create_task(self._read())
+        self.sender = asyncio.create_task(self._send())
+
+    async def _read(self):
+        buf = bytearray()
+        while chunk := await self.proc.stdout.read(1 << 18):
+            buf += chunk
+            while True:
+                s = buf.find(b"\xff\xd8")
+                if s < 0:
+                    del buf[:-1]
+                    break
+                try:
+                    e = jpeg_end(buf, s)
+                except ValueError:          # lost sync; skip this SOI
+                    del buf[:s + 2]
+                    continue
+                if e < 0:
+                    del buf[:s]
+                    break
+                self.latest = bytes(buf[s:e])
+                del buf[:e]
+                self.ready.set()
+
+    async def _send(self):
+        while True:
+            await self.ready.wait()
+            self.ready.clear()
+            frame, self.latest = self.latest, None
+            if frame:
+                await self.ws.send(frame)   # waits for the socket to drain
+
+    async def stop(self):
+        for t in (self.reader, self.sender):
+            if t:
+                t.cancel()
+        if self.proc and self.proc.returncode is None:
+            self.proc.send_signal(2)        # SIGINT: wf-recorder exits cleanly
+            try:
+                await asyncio.wait_for(self.proc.wait(), 2)
+            except TimeoutError:
+                self.proc.kill()
+                await self.proc.wait()
+        self.proc = self.reader = self.sender = self.params = None
+
+
 # ---- helpers ----------------------------------------------------------------
 def load_token():
     if TOKEN_FILE.exists():
@@ -209,6 +304,10 @@ def main():
     ap.add_argument("--dry-run", action="store_true", help="print events, no uinput")
     ap.add_argument("--new-key", action="store_true", help="rotate the secret key")
     ap.add_argument("--stats", help="log message timing to this file (for lag debugging)")
+    ap.add_argument("--video-width", type=int, default=1600,
+                    help="max width of the mirrored screen in pixels (default 1600)")
+    ap.add_argument("--quality", type=int, default=5,
+                    help="JPEG quantiser for mirroring, 2 best .. 31 worst (default 5)")
     args = ap.parse_args()
 
     if args.new_key and TOKEN_FILE.exists():
@@ -259,6 +358,7 @@ def main():
         sock = ws.transport.get_extra_info("socket")
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         stats = open(args.stats, "a") if args.stats else None
+        screen = Screen(ws, args.quality)
         try:
             async for msg in ws:
                 # ACK right away: if the iPad's TCP batches small writes (Nagle),
@@ -268,6 +368,13 @@ def main():
                     data = json.loads(msg)
                     if data and data[0] == "ping":
                         await ws.send(json.dumps({"pong": data[1]}))
+                    elif data and data[0] == "video":
+                        if data[1] and current:
+                            w = int(num(data[2], 160, args.video_width)) // 2 * 2
+                            h = int(w / mons[current]) // 2 * 2
+                            await screen.start(current, w, h)
+                        else:
+                            await screen.stop()
                     elif data and data[0] == "tool":
                         pen.set_tool(data[1] == "eraser")
                     elif data and data[0] == "mon":
@@ -276,6 +383,7 @@ def main():
                             current = data[1]
                             if not args.dry_run:
                                 map_to(current)
+                            await screen.stop()      # client re-requests video for the new shape
                             await hello(ws)
                     else:
                         if stats and data and data[0][0] == "t":
@@ -291,6 +399,7 @@ def main():
                     continue  # ignore junk, keep the connection
         finally:
             pen.release()
+            await screen.stop()
             if stats:
                 stats.close()
             if state["conn"] is ws:

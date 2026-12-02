@@ -23,7 +23,7 @@
   #wrap { position: absolute; left: 0; right: 0; bottom: 0; top: calc(46px + env(safe-area-inset-top));
     display: flex; align-items: center; justify-content: center; }
   #pad { position: relative; background: #18181c; border: 1px solid #2c2c33; border-radius: 6px; }
-  #ink { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #ink, #screen { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: 6px; }
   .sep { width: 1px; height: 22px; background: #333; margin: 0 4px; }
 </style>
 </head>
@@ -37,13 +37,16 @@
   <span class="sep"></span>
   <button id="finger">Finger draws</button>
   <button id="trail" class="on">Trail</button>
+  <button id="screenbtn" class="on">Screen</button>
   <span id="msg">connecting…</span>
 </div>
-<div id="wrap"><div id="pad"><canvas id="ink"></canvas></div></div>
+<div id="wrap"><div id="pad"><canvas id="screen"></canvas><canvas id="ink"></canvas></div></div>
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
 const pad = $("pad"), cv = $("ink"), ctx = cv.getContext("2d");
+const scr = $("screen"), sctx = scr.getContext("2d");
+let screenOn = true;
 const key = new URLSearchParams(location.hash.slice(1)).get("k");
 let ws = null, aspect = 16 / 9, active = null, finger = false, trail = true, eraser = false;
 let backoff = 500;
@@ -53,12 +56,14 @@ function connect() {
   if (!key) { $("msg").textContent = "no key: open the link the server printed"; return; }
   const proto = location.protocol === "https:" ? "wss" : "ws";
   ws = new WebSocket(`${proto}://${location.host}/ws?k=${encodeURIComponent(key)}`);
+  ws.binaryType = "blob";
   ws.onopen = () => { $("dot").className = "ok"; $("msg").textContent = "connected"; backoff = 500;
     send(["tool", eraser ? "eraser" : "pen"]); };
   ws.onmessage = e => {
+    if (e.data instanceof Blob) { showFrame(e.data); return; }
     const m = JSON.parse(e.data);
     if (m.pong !== undefined) { $("msg").textContent = `rtt ${Math.round(performance.now() - m.pong)} ms`; return; }
-    if (m.aspect) { aspect = m.aspect; layout(); }
+    if (m.aspect) { aspect = m.aspect; layout(); requestVideo(); }
     if (m.mons) {
       $("mons").replaceChildren(...m.mons.map(n => {
         const b = document.createElement("button");
@@ -76,6 +81,27 @@ function connect() {
   };
 }
 function send(a) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(a)); }
+
+// --- mirrored screen: JPEG frames, decode one at a time, skip stale ones -----
+let decoding = false, pendingFrame = null;
+function showFrame(blob) {
+  if (!screenOn) return;
+  if (decoding) { pendingFrame = blob; return; }
+  decoding = true;
+  createImageBitmap(blob).then(bm => {
+    if (scr.width !== bm.width || scr.height !== bm.height) { scr.width = bm.width; scr.height = bm.height; }
+    sctx.drawImage(bm, 0, 0); bm.close();
+  }).catch(() => {}).finally(() => {
+    decoding = false;
+    if (pendingFrame) { const b = pendingFrame; pendingFrame = null; showFrame(b); }
+  });
+}
+function requestVideo() {
+  const r = pad.getBoundingClientRect();
+  send(["video", screenOn, Math.round(r.width * devicePixelRatio), Math.round(r.height * devicePixelRatio)]);
+}
+let resizeTimer;
+addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(requestVideo, 400); });
 
 // pen samples go out with a send timestamp so the server can log timing
 function sendS(ss) { send([["t", +performance.now().toFixed(2)], ...ss]); }
@@ -170,6 +196,11 @@ $("pen").onclick = () => setTool(false);
 $("eraser").onclick = () => setTool(true);
 $("finger").onclick = () => { finger = !finger; $("finger").className = finger ? "on" : ""; };
 $("trail").onclick = () => { trail = !trail; $("trail").className = trail ? "on" : ""; };
+$("screenbtn").onclick = () => {
+  screenOn = !screenOn; $("screenbtn").className = screenOn ? "on" : "";
+  if (!screenOn) sctx.clearRect(0, 0, scr.width, scr.height);
+  requestVideo();
+};
 
 layout();
 connect();
