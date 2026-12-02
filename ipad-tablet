@@ -1,0 +1,4 @@
+#!/bin/sh
+# Launcher. Works when symlinked into ~/.local/bin.
+dir=$(dirname "$(readlink -f "$0")")
+exec "$dir/.venv/bin/python" "$dir/server.py" "$@"

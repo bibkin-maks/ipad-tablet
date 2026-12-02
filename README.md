@@ -5,9 +5,18 @@ The iPad runs a web page and this machine replays the strokes through a virtual
 uinput tablet called "iPad Pencil", which Hyprland maps onto one monitor.
 Krita, GIMP, Xournal++ and similar apps see it as a normal pen with pressure and tilt.
 
+Built for Arch Linux + Hyprland 0.57+ (Lua config). Needs Tailscale on both devices,
+`wf-recorder` for screen mirroring, and optionally `qrencode` and Intel VAAPI.
+
 ## One-time setup
-1. iPad: install Tailscale from the App Store and sign in with the same account as this laptop.
-2. Laptop: `sudo pacman -S wf-recorder` (screen mirroring) and `sudo ~/Documents/Projects/ipad-tablet/setup.sh`
+1. iPad: install Tailscale from the App Store and sign in with the same account as the laptop.
+2. Laptop:
+
+       sudo pacman -S wf-recorder qrencode
+       python -m venv .venv && .venv/bin/pip install -r requirements.txt
+       ln -s "$PWD/ipad-tablet" ~/.local/bin/ipad-tablet
+       sudo ./setup.sh
+
    - adds the udev rule `/etc/udev/rules.d/60-uinput.rules` (lets your desktop session use /dev/uinput)
    - adds one rule to `/etc/nftables.conf` that allows port 8765 on `tailscale0` only (backup saved as `.bak-ipad-tablet`)
 
