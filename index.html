@@ -62,6 +62,7 @@ function connect() {
   ws.onmessage = e => {
     if (e.data instanceof Blob) { showFrame(e.data); return; }
     const m = JSON.parse(e.data);
+    if (m.error) { $("msg").textContent = m.error; return; }
     if (m.pong !== undefined) { $("msg").textContent = `rtt ${Math.round(performance.now() - m.pong)} ms`; return; }
     if (m.aspect) { aspect = m.aspect; layout(); requestVideo(); }
     if (m.mons) {

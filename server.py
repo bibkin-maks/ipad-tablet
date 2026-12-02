@@ -250,7 +250,7 @@ class Screen:
             self.sender.cancel()
         if self.proc and self.proc.returncode is None:
             # keep the reader draining stdout until it exits, or it blocks on a full pipe
-            self.proc.send_signal(2)        # SIGINT: wf-recorder exits cleanly
+            self.proc.terminate()           # SIGTERM: wf-recorder exits cleanly
             try:
                 await asyncio.wait_for(self.proc.wait(), 1)
             except TimeoutError:
@@ -374,7 +374,10 @@ def main():
                         if data[1] and current:
                             w = int(num(data[2], 160, args.video_width)) // 2 * 2
                             h = int(w / mons[current]) // 2 * 2
-                            await screen.start(current, w, h)
+                            try:
+                                await screen.start(current, w, h)
+                            except FileNotFoundError:
+                                await ws.send(json.dumps({"error": "wf-recorder isn't installed"}))
                         else:
                             await screen.stop()
                     elif data and data[0] == "tool":
