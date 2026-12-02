@@ -18,6 +18,7 @@ import hmac
 import json
 import math
 import os
+import re
 import secrets
 import struct
 import subprocess
@@ -152,9 +153,12 @@ def monitors():
 
 
 def map_to(name):
-    """Point the virtual pen at one monitor. Name must come from monitors()."""
-    r = subprocess.run(["hyprctl", "keyword", f"device[{HYPR_DEVICE}]:output", name],
-                       capture_output=True, text=True, timeout=3)
+    """Point the virtual pen at one monitor. Name must come from monitors().
+    Hyprland 0.57 config is Lua, so per-device settings go through hl.device()."""
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", name):
+        return "bad monitor name"
+    lua = f'hl.device({{ name = "{HYPR_DEVICE}", output = "{name}" }})'
+    r = subprocess.run(["hyprctl", "eval", lua], capture_output=True, text=True, timeout=3)
     return r.stdout.strip()
 
 
