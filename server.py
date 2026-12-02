@@ -261,6 +261,7 @@ def main():
                         pen.set_tool(data[1] == "eraser")
                     elif data and data[0] == "mon":
                         if data[1] in mons:          # only names hyprctl gave us
+                            pen.release()            # next prox-in sends fresh x and y
                             current = data[1]
                             if not args.dry_run:
                                 map_to(current)
