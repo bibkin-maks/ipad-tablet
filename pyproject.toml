@@ -1,0 +1,17 @@
+[project]
+name = "ipad-tablet"
+version = "0.1.0"
+description = "iPad + Apple Pencil as a pen tablet with live screen mirroring for Linux (Hyprland), over Tailscale"
+requires-python = ">=3.11"
+dependencies = ["websockets>=14"]
+license = "MIT"
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

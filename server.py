@@ -69,7 +69,8 @@ class Pen:
             self.fd = os.open("/dev/uinput", os.O_WRONLY | os.O_NONBLOCK)
         except PermissionError:
             sys.exit("No write access to /dev/uinput. Run the one-time setup in README.md.")
-        io = lambda req, arg: fcntl.ioctl(self.fd, req, arg)
+        def io(req, arg):
+            fcntl.ioctl(self.fd, req, arg)
         for ev in (EV_SYN, EV_KEY, EV_ABS):
             io(UI_SET_EVBIT, ev)
         for key in (BTN_TOOL_PEN, BTN_TOOL_RUBBER, BTN_TOUCH):
@@ -374,7 +375,7 @@ def main():
         await hello(ws)
         sock = ws.transport.get_extra_info("socket")
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        stats = open(args.stats, "a") if args.stats else None
+        stats = open(args.stats, "a") if args.stats else None  # noqa: SIM115 (closed in finally)
         screen = Screen(ws, args.quality, args.fps, gpu=not args.cpu_encode)
         try:
             async for msg in ws:
@@ -392,7 +393,8 @@ def main():
                             try:
                                 await screen.start(current, w, h)
                             except FileNotFoundError:
-                                await ws.send(json.dumps({"error": "screen needs wf-recorder: sudo pacman -S wf-recorder"}))
+                                err = "screen needs wf-recorder: sudo pacman -S wf-recorder"
+                                await ws.send(json.dumps({"error": err}))
                         else:
                             await screen.stop()
                     elif data and data[0] == "tool":
