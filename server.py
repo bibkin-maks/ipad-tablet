@@ -23,6 +23,7 @@ import secrets
 import struct
 import subprocess
 import sys
+import time
 from http import HTTPStatus
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -206,6 +207,7 @@ def main():
     ap.add_argument("--output", help="monitor to map to (default: largest external)")
     ap.add_argument("--dry-run", action="store_true", help="print events, no uinput")
     ap.add_argument("--new-key", action="store_true", help="rotate the secret key")
+    ap.add_argument("--stats", help="log message timing to this file (for lag debugging)")
     args = ap.parse_args()
 
     if args.new_key and TOKEN_FILE.exists():
@@ -253,11 +255,14 @@ def main():
         state["conn"] = ws
         print(f"connected: {ws.remote_address[0]}", flush=True)
         await hello(ws)
+        stats = open(args.stats, "a") if args.stats else None
         try:
             async for msg in ws:
                 try:
                     data = json.loads(msg)
-                    if data and data[0] == "tool":
+                    if data and data[0] == "ping":
+                        await ws.send(json.dumps({"pong": data[1]}))
+                    elif data and data[0] == "tool":
                         pen.set_tool(data[1] == "eraser")
                     elif data and data[0] == "mon":
                         if data[1] in mons:          # only names hyprctl gave us
@@ -267,6 +272,9 @@ def main():
                                 map_to(current)
                             await hello(ws)
                     else:
+                        if stats and data and data[0][0] == "t":
+                            stats.write(f"{data[0][1]} {time.monotonic() * 1000:.2f} "
+                                        f"{len(data) - 1} {data[1][0] if len(data) > 1 else '-'}\n")
                         for s in data[:64]:
                             kind = s[0]
                             if kind not in ("h", "d", "m", "u", "o"):
@@ -277,6 +285,8 @@ def main():
                     continue  # ignore junk, keep the connection
         finally:
             pen.release()
+            if stats:
+                stats.close()
             if state["conn"] is ws:
                 state["conn"] = None
             print("disconnected", flush=True)

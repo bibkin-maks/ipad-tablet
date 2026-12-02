@@ -57,6 +57,7 @@ function connect() {
     send(["tool", eraser ? "eraser" : "pen"]); };
   ws.onmessage = e => {
     const m = JSON.parse(e.data);
+    if (m.pong !== undefined) { $("msg").textContent = `rtt ${Math.round(performance.now() - m.pong)} ms`; return; }
     if (m.aspect) { aspect = m.aspect; layout(); }
     if (m.mons) {
       $("mons").replaceChildren(...m.mons.map(n => {
@@ -75,6 +76,10 @@ function connect() {
   };
 }
 function send(a) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(a)); }
+
+// pen samples go out with a send timestamp so the server can log timing
+function sendS(ss) { send([["t", +performance.now().toFixed(2)], ...ss]); }
+setInterval(() => send(["ping", performance.now()]), 1000);
 
 // --- layout: pad has the same shape as the target monitor -------------------
 function layout() {
@@ -102,32 +107,32 @@ pad.addEventListener("pointerdown", e => {
   active = e.pointerId;
   pad.setPointerCapture(e.pointerId);
   const r = pad.getBoundingClientRect(), s = sample("d", e, r);
-  send([s]); ink(s, true);
+  sendS([s]); ink(s, true);
 });
 pad.addEventListener("pointermove", e => {
   const r = pad.getBoundingClientRect();
   if (e.pointerId === active) {
     const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
     const ss = (evs.length ? evs : [e]).map(c => sample("m", c, r));
-    send(ss); ss.forEach(s => ink(s, false));
+    sendS(ss); ss.forEach(s => ink(s, false));
   } else if (active === null && e.pointerType === "pen" && e.buttons === 0) {
-    send([sample("h", e, r)]);               // Pencil hover (newer iPads)
+    sendS([sample("h", e, r)]);               // Pencil hover (newer iPads)
   }
 });
 function lift(e, out) {
   if (e.pointerId !== active) return;
   active = null;
   const s = sample("u", e, pad.getBoundingClientRect());
-  send(out ? [s, ["o", 0, 0, 0, 0, 0]] : [s]);
+  sendS(out ? [s, ["o", 0, 0, 0, 0, 0]] : [s]);
   lastPt = null;
 }
 pad.addEventListener("pointerup", e => lift(e, false));
 pad.addEventListener("pointercancel", e => lift(e, true));
 pad.addEventListener("pointerleave", e => {
-  if (active === null && accept(e)) send([["o", 0, 0, 0, 0, 0]]);
+  if (active === null && accept(e)) sendS([["o", 0, 0, 0, 0, 0]]);
 });
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) { active = null; send([["o", 0, 0, 0, 0, 0]]); }
+  if (document.hidden) { active = null; sendS([["o", 0, 0, 0, 0, 0]]); }
 });
 // stop Safari scrolling, zooming, magnifier and callouts
 for (const t of ["touchstart", "touchmove", "gesturestart"])
