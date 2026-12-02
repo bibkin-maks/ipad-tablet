@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Pad Tablet">
+<title>Pad Tablet</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0e0e10; color: #ccc;
+    font: 15px -apple-system, system-ui, sans-serif; touch-action: none; overscroll-behavior: none;
+    -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  #bar { display: flex; gap: 6px; align-items: center; padding: 6px 10px;
+    padding-top: max(6px, env(safe-area-inset-top)); height: 34px; }
+  #bar button { background: #222; color: #ccc; border: 1px solid #333; border-radius: 8px;
+    padding: 6px 12px; font: inherit; }
+  #bar button.on { background: #3a5bd9; color: #fff; border-color: #3a5bd9; }
+  #dot { width: 10px; height: 10px; border-radius: 50%; background: #a33; flex: none; }
+  #dot.ok { background: #3c3; }
+  #msg { margin-left: auto; opacity: .6; font-size: 13px; }
+  #wrap { position: absolute; left: 0; right: 0; bottom: 0; top: calc(46px + env(safe-area-inset-top));
+    display: flex; align-items: center; justify-content: center; }
+  #pad { position: relative; background: #18181c; border: 1px solid #2c2c33; border-radius: 6px; }
+  #ink { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .sep { width: 1px; height: 22px; background: #333; margin: 0 4px; }
+</style>
+</head>
+<body>
+<div id="bar">
+  <span id="dot"></span>
+  <span id="mons"></span>
+  <span class="sep"></span>
+  <button id="pen" class="on">Pen</button>
+  <button id="eraser">Eraser</button>
+  <span class="sep"></span>
+  <button id="finger">Finger draws</button>
+  <button id="trail" class="on">Trail</button>
+  <span id="msg">connecting…</span>
+</div>
+<div id="wrap"><div id="pad"><canvas id="ink"></canvas></div></div>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const pad = $("pad"), cv = $("ink"), ctx = cv.getContext("2d");
+const key = new URLSearchParams(location.hash.slice(1)).get("k");
+let ws = null, aspect = 16 / 9, active = null, finger = false, trail = true, eraser = false;
+let backoff = 500;
+
+// --- connection -------------------------------------------------------------
+function connect() {
+  if (!key) { $("msg").textContent = "no key: open the link the server printed"; return; }
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  ws = new WebSocket(`${proto}://${location.host}/ws?k=${encodeURIComponent(key)}`);
+  ws.onopen = () => { $("dot").className = "ok"; $("msg").textContent = "connected"; backoff = 500;
+    send(["tool", eraser ? "eraser" : "pen"]); };
+  ws.onmessage = e => {
+    const m = JSON.parse(e.data);
+    if (m.aspect) { aspect = m.aspect; layout(); }
+    if (m.mons) {
+      $("mons").replaceChildren(...m.mons.map(n => {
+        const b = document.createElement("button");
+        b.textContent = n; b.className = n === m.cur ? "on" : "";
+        b.onclick = () => send(["mon", n]);
+        return b;
+      }));
+    }
+  };
+  ws.onclose = e => {
+    $("dot").className = "";
+    $("msg").textContent = e.code === 4000 ? "another device took over" : "reconnecting…";
+    if (e.code === 4000) return;
+    setTimeout(connect, backoff); backoff = Math.min(backoff * 2, 8000);
+  };
+}
+function send(a) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(a)); }
+
+// --- layout: pad has the same shape as the target monitor -------------------
+function layout() {
+  const r = $("wrap").getBoundingClientRect(), m = 8;
+  let w = r.width - 2 * m, h = w / aspect;
+  if (h > r.height - 2 * m) { h = r.height - 2 * m; w = h * aspect; }
+  pad.style.width = w + "px"; pad.style.height = h + "px";
+  cv.width = Math.round(w * devicePixelRatio); cv.height = Math.round(h * devicePixelRatio);
+}
+addEventListener("resize", layout);
+
+// --- pointer -> samples -----------------------------------------------------
+const clamp = v => v < 0 ? 0 : v > 1 ? 1 : v;
+function sample(kind, e, r) {
+  const x = clamp((e.clientX - r.left) / r.width), y = clamp((e.clientY - r.top) / r.height);
+  const p = e.pointerType === "pen" ? e.pressure : (kind === "d" || kind === "m") ? 0.5 : 0;
+  return [kind, +x.toFixed(5), +y.toFixed(5), +p.toFixed(4), e.tiltX | 0, e.tiltY | 0];
+}
+const accept = e => e.pointerType === "pen" || e.pointerType === "mouse" ||
+                    (finger && e.pointerType === "touch");
+
+pad.addEventListener("pointerdown", e => {
+  e.preventDefault();
+  if (!accept(e) || active !== null) return;
+  active = e.pointerId;
+  pad.setPointerCapture(e.pointerId);
+  const r = pad.getBoundingClientRect(), s = sample("d", e, r);
+  send([s]); ink(s, true);
+});
+pad.addEventListener("pointermove", e => {
+  const r = pad.getBoundingClientRect();
+  if (e.pointerId === active) {
+    const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
+    const ss = (evs.length ? evs : [e]).map(c => sample("m", c, r));
+    send(ss); ss.forEach(s => ink(s, false));
+  } else if (active === null && e.pointerType === "pen" && e.buttons === 0) {
+    send([sample("h", e, r)]);               // Pencil hover (newer iPads)
+  }
+});
+function lift(e, out) {
+  if (e.pointerId !== active) return;
+  active = null;
+  const s = sample("u", e, pad.getBoundingClientRect());
+  send(out ? [s, ["o", 0, 0, 0, 0, 0]] : [s]);
+  lastPt = null;
+}
+pad.addEventListener("pointerup", e => lift(e, false));
+pad.addEventListener("pointercancel", e => lift(e, true));
+pad.addEventListener("pointerleave", e => {
+  if (active === null && accept(e)) send([["o", 0, 0, 0, 0, 0]]);
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) { active = null; send([["o", 0, 0, 0, 0, 0]]); }
+});
+// stop Safari scrolling, zooming, magnifier and callouts
+for (const t of ["touchstart", "touchmove", "gesturestart"])
+  document.addEventListener(t, e => { if (!e.target.closest("button")) e.preventDefault(); }, { passive: false });
+
+// --- fading ink trail so you can see roughly what you drew ------------------
+let segs = [], lastPt = null, animating = false;
+function ink(s, start) {
+  if (!trail) return;
+  const pt = [s[1] * cv.width, s[2] * cv.height, s[3]];
+  if (!start && lastPt) segs.push([lastPt, pt, performance.now()]);
+  lastPt = pt;
+  if (!animating) { animating = true; requestAnimationFrame(draw); }
+}
+function draw() {
+  const now = performance.now(), life = 1200;
+  segs = segs.filter(g => now - g[2] < life);
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  ctx.lineCap = "round";
+  for (const [a, b, t] of segs) {
+    ctx.strokeStyle = eraser ? `rgba(255,120,120,${1 - (now - t) / life})`
+                             : `rgba(220,225,255,${1 - (now - t) / life})`;
+    ctx.lineWidth = (1 + 5 * b[2]) * devicePixelRatio;
+    ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+  }
+  if (segs.length) requestAnimationFrame(draw); else animating = false;
+}
+
+// --- toolbar ----------------------------------------------------------------
+function setTool(er) {
+  eraser = er; $("pen").className = er ? "" : "on"; $("eraser").className = er ? "on" : "";
+  send(["tool", er ? "eraser" : "pen"]);
+}
+$("pen").onclick = () => setTool(false);
+$("eraser").onclick = () => setTool(true);
+$("finger").onclick = () => { finger = !finger; $("finger").className = finger ? "on" : ""; };
+$("trail").onclick = () => { trail = !trail; $("trail").className = trail ? "on" : ""; };
+
+layout();
+connect();
+</script>
+</body>
+</html>
