@@ -246,16 +246,18 @@ class Screen:
                 await self.ws.send(frame)   # waits for the socket to drain
 
     async def stop(self):
-        for t in (self.reader, self.sender):
-            if t:
-                t.cancel()
+        if self.sender:
+            self.sender.cancel()
         if self.proc and self.proc.returncode is None:
+            # keep the reader draining stdout until it exits, or it blocks on a full pipe
             self.proc.send_signal(2)        # SIGINT: wf-recorder exits cleanly
             try:
-                await asyncio.wait_for(self.proc.wait(), 2)
+                await asyncio.wait_for(self.proc.wait(), 1)
             except TimeoutError:
                 self.proc.kill()
                 await self.proc.wait()
+        if self.reader:
+            self.reader.cancel()
         self.proc = self.reader = self.sender = self.params = None
 
 
