@@ -20,6 +20,7 @@ import math
 import os
 import re
 import secrets
+import socket
 import struct
 import subprocess
 import sys
@@ -255,9 +256,14 @@ def main():
         state["conn"] = ws
         print(f"connected: {ws.remote_address[0]}", flush=True)
         await hello(ws)
+        sock = ws.transport.get_extra_info("socket")
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         stats = open(args.stats, "a") if args.stats else None
         try:
             async for msg in ws:
+                # ACK right away: if the iPad's TCP batches small writes (Nagle),
+                # Linux's 40 ms delayed ACK would hold each batch back
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_QUICKACK, 1)
                 try:
                     data = json.loads(msg)
                     if data and data[0] == "ping":
